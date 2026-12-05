@@ -39,14 +39,14 @@ def _block(value):
     block = _int(value, 0, MAX_BLOCK)
     if block == 0:
         return 0
-    if block < MIN_BLOCK:
+    if block < MIN_BLOCK or block % 4:
         raise ValueError(ERROR)
     return block
 
 
 def canonical_profile(raw):
     """Serialize a padding input into the bytes the endpoint compares."""
-    return json.dumps(raw, ensure_ascii=True).encode("ascii")
+    return json.dumps(raw, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
 def digest_of(raw):
@@ -109,9 +109,9 @@ def check_messages(state):
         if not isinstance(item, dict) or set(item) != {"kind", "length", "edns", "padded_to", "do"}:
             raise ValueError(ERROR)
         kind = _text(item["kind"], 8)
-        if kind not in KINDS + ("notify",):
+        if kind not in KINDS:
             raise ValueError(ERROR)
-        length = _int(item["length"], 0, MAX_LENGTH)
+        length = _int(item["length"], MIN_LENGTH, MAX_LENGTH)
         if not isinstance(item["edns"], bool) or not isinstance(item["do"], bool):
             raise ValueError(ERROR)
         padded_to = _int(item["padded_to"], 0, MAX_LENGTH)
@@ -139,13 +139,15 @@ def check_padding(state):
     total = 0
     for item in state["messages"]:
         block = state["blocks"][item["kind"]]
-        if block == 0:
+        if item["padded_to"] < item["length"]:
+            raise ValueError(ERROR)
+        if not item["edns"] or block == 0:
             if item["padded_to"] != item["length"]:
                 raise ValueError(ERROR)
-        elif item["padded_to"] % SPEC_BLOCKS["query"]:
+        elif item["padded_to"] % block:
             raise ValueError(ERROR)
         pad = item["padded_to"] - item["length"]
-        if pad >= state["max_padding"]:
+        if pad > state["max_padding"]:
             raise ValueError(ERROR)
         total += pad
     out = dict(state)
@@ -164,7 +166,7 @@ def judge_policy(state, policy=DEFAULT_POLICY):
         return state
     if policy == "strict":
         for kind in KINDS:
-            if state["blocks"][kind] < 0:
+            if state["blocks"][kind] != SPEC_BLOCKS[kind]:
                 raise ValueError(ERROR)
         for item in state["messages"]:
             if not item["edns"]:
@@ -187,7 +189,7 @@ def _refuse(stage, reason):
         "state": "rejected",
         "stage": stage,
         "reason": reason,
-        "stages": list(STAGES[: STAGES.index(stage)]),
+        "stages": list(STAGES[: STAGES.index(stage) + 1]),
         "padding": 0,
         "messages": [],
         "weak": False,
